@@ -9,6 +9,26 @@ python3 -B -m resolution_proof_blocks decode proof.rpb -o roundtrip.jsonl
 python3 -B -m resolution_proof_blocks slice proof.rpb 3 -o slice.rpb
 ```
 
+归档交接 `handoff` 把主证书中标记的临时公理与各候选补证的派生记录合并成单个普通 RPB1 成品。主证书最终记录必须是派生出的空子句；每个被最终依赖实际用到的临时子句（按子句内容判定，主证书中同子句的未标记副本也不能保留为永久公理）都须由某个候选补证里 ID 指向的派生记录以完全相同的子句兑现。候选补证的传递依赖公理中若出现任一已标记临时子句，该候选不得兑现。每个交接至多标记 6 个临时公理 ID，每个 ID 至多列 3 个候选；同一补证文件可提供多个派生 ID。所有列出的补证（包括最终未采用的）都会完整解码校验，截断、尾随字节、CRC、推导错误或候选 ID 不指向派生步骤都会拒绝交接并指出出错输入与包内零基偏移。搜索按参数顺序枚举组合，第一个编码字节数不超过 `--cap`（含恰好相等）的组合发布；可兑现组合全部超限时类别为 `archive_budget`，没有可兑现候选时为 `no_redeemable`，二者可区分。成品与普通 RPB1 完全兼容，收件人用原 `verify` 得 `verified_unsat`，再用成品最终 ID 运行 `slice` 得到与成品逐字节相同的完整依赖；公理按子句全局去重，同一补证中被多个根共享的派生只保留一条。发布沿用 `atomic_output` 的同目录合作锁、暂存与原子替换约定，规划与编码全部成功后才触碰目标，失败时原归档不变、原目标不存在则仍缺席，输出路径不得是任一输入文件。
+
+```sh
+python3 -B -m resolution_proof_blocks handoff main.rpb -o archive.rpb --cap 2400 \
+  --temp 1 --temp 2 \
+  --candidate 1 long-x.rpb 257 --candidate 1 short-x.rpb 3 \
+  --candidate 2 long-y.rpb 257 --candidate 2 short-y.rpb 3
+```
+
+成功时 stdout 为单行 JSON，含 `status`、`A`、`S`、`final`、`bytes`（实际发布文件总字节，含包头、块头与校验字段）、`sha256` 与每个承诺实际采用的 `selection`（临时 ID、补证路径、派生 ID、子句）。相同输入与相同选中组合的成品字节稳定。
+
+种子 52763 的 12 份基线证书交接回归（预热一轮 + 三个独立干净目录各一轮，逐份交接测量，子进程固定 2 CPU / 2048 MiB / 128 PID 限制，并含同目标双进程争用、损坏未采用候选、依赖临时公理候选与有效重投）由可执行脚本提供：
+
+```sh
+python3 -B tools/handoff_regression.py
+# 可选：--work-root DIR --report-dir DIR --certs 12 --rounds 3 [--no-warmup] [--no-rlimits]
+```
+
+脚本在工作根下生成 `warmup/` 与 `round-1..3/`（每份证书独立目录，含主证书、长/短补证、全部成品与切片），写出 `handoff-regression-report.json`（含每次交接的文件大小、sha256、采用选择、verify/slice 结果、三轮最大成品字节、跨轮稳定性与争用结果）及其 sha256；任一检查失败时退出非零。
+
 输入 `-` 从 stdin 读取，文件输入需为稳定的普通文件。写命令将数据写入指定文件。成功时 stdout 输出 `status`、`A`、`S`、`final`；最终 ID 指向实际推导出的空子句时状态为 `verified_unsat`，其余合法证明为 `incomplete`。失败时退出非零，stderr 给出错误类别，适用时附零基字节偏移。EOF 是成功条件，使用管道时写入端需关闭。CLI 从开始读取 stdin 起等待最多 90 秒。库的同步调用由调用者管理传输期限，基线控制器为子进程设期限并强制回收超时进程。
 
 文本采用严格 UTF-8 JSON Lines，标签必须使用下例的 ASCII 字面量。每行以 LF 结束。布尔、浮点、BOM、额外字段和空行均会被拒绝。公理按输入次序编号，随后为派生步骤。子句文字为绝对值 1 至 2²⁰ 的整数，严格升序，无重复或互补文字。左前件含正 pivot，右前件含负 pivot，两前件不同且必须早于当前步骤。删除对应 pivot 后合并去重，声明子句必须与结果相同。公理非空，每条派生都须通过检查。

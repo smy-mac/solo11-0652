@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+handoff-regression-work/
+/tmp/
