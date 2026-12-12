@@ -12,6 +12,7 @@ import time
 
 from .core import (Checker, Decoder, Error, IO, LIMIT, Step, VARIABLE, checked,
                    encode, integer, slice_proof, write_all)
+from .handoff import (HandoffBuilder, HandoffReader, SLOT_DEFAULT, write_container)
 
 LINE = 16384
 TOKEN = re.compile(rb'[ \t\r]+|\[|\]|,|"(?:proof|axiom|resolve)"|-?(?:0|[1-9][0-9]{0,9})')
@@ -150,6 +151,30 @@ def read_binary(source):
     return decoder.finish()
 
 
+def read_handoff_input(source):
+    """Verify the complete RPB1 stream and build its handoff container.
+
+    Nothing is written until the source reaches EOF and the whole package has
+    been semantically verified, so an invalid or truncated input can never
+    produce a handoff artifact.
+    """
+    builder = HandoffBuilder()
+    while chunk := source.read(IO):
+        builder.feed(chunk)
+    return builder.build()
+
+
+def recover_handoff(source, slot):
+    """Validate a complete handoff stream and recover its original RPB1.
+
+    The target bytes exist only after EOF, container integrity checks, full
+    semantic reconstruction and a byte-identity check against the sender's
+    declared length and CRC have all succeeded.
+    """
+    reader = HandoffReader(slot)
+    return reader.load(source)
+
+
 def file_info(directory, name):
     try:
         return os.stat(name, dir_fd=directory, follow_symlinks=False)
@@ -251,8 +276,29 @@ def open_source(path):
             yield source
 
 
-def execute(command, source_path, output=None, selected=None, *, _before_replace=None):
+def execute(command, source_path, output=None, selected=None, slot=SLOT_DEFAULT,
+            *, _before_replace=None):
     with open_source(source_path) as source:
+        if command == 'handoff':
+            container, proof = read_handoff_input(source)
+            atomic_output(
+                output, os.fstat(source.fileno()),
+                lambda sink: write_container(container, sink, slot),
+                _before_replace)
+            return {'status': proof.status, 'A': len(proof.axioms),
+                    'S': len(proof.steps), 'final': proof.final,
+                    'handoff_bytes': len(container)}
+        if command == 'restore':
+            proof, recovered = recover_handoff(source, slot)
+
+            def publish(sink):
+                write_all(sink, recovered)
+
+            atomic_output(output, os.fstat(source.fileno()), publish,
+                          _before_replace)
+            return {'status': proof.status, 'A': len(proof.axioms),
+                    'S': len(proof.steps), 'final': proof.final,
+                    'rpb_bytes': len(recovered)}
         proof = (read_text if command == 'encode' else read_binary)(source)
         if command == 'slice':
             proof = slice_proof(proof, selected)
